@@ -400,7 +400,6 @@ function toItem(c) {
   if (c.year) item.year = String(c.year);
   if (c.rating && c.rating > 0 && c.rating <= 10) item.rating = Math.round(c.rating * 10) / 10;
   if (c.badge) item.badges = [clip(text(c.badge), 40)];
-  item.open = { screen: { args: { open: c.slug } } };
   return item;
 }
 async function loadList(url) {
@@ -427,11 +426,15 @@ async function browse(ref, cursor) {
   if (!url) throw kino.error("not_found", "referencia de listado inválida");
   return loadList(url);
 }
-function toRow(row, i) {
+function toRow(row, i, withOpen = false) {
   const out = {
     id: "row-" + (i + 1) + "-" + slugify(row.title),
     title: clip(row.title || "Sin título", 200),
-    items: row.items.slice(0, 16).map(toItem)
+    items: row.items.slice(0, 16).map((c) => {
+      const item = toItem(c);
+      if (withOpen) item.open = { screen: { args: { open: c.slug } } };
+      return item;
+    })
   };
   if (!out.items.length) return null;
   const ref = siteUrl(row.ref);
@@ -447,12 +450,12 @@ function genreOf(title) {
 }
 async function home() {
   const html = await get(HOME);
-  return rowsOf(html).map(toRow).filter(Boolean);
+  return rowsOf(html).map((r, i) => toRow(r, i, true)).filter(Boolean);
 }
 async function frontPage() {
   const html = await get(HOME);
   return {
-    rows: rowsOf(html).map(toRow).filter(Boolean),
+    rows: rowsOf(html).map((r, i) => toRow(r, i, false)).filter(Boolean),
     genres: genresOf(html)
   };
 }
@@ -492,6 +495,93 @@ async function loadDetail(slug) {
   if (!isSlug(slug)) return null;
   const html = await get(watchUrl(slug));
   return detailOf(html, slug);
+}
+
+// src/quality.js
+var MAX_ALTERNATIVES = 8;
+function canReadMaster() {
+  if (typeof kino === "undefined") return false;
+  return kino.fetchAnyHost === true;
+}
+function variantsOf(master, baseUrl) {
+  const lines = String(master == null ? "" : master).split(/\r?\n/);
+  const out = [];
+  for (let i = 0; i < lines.length; i++) {
+    if (!lines[i].startsWith("#EXT-X-STREAM-INF")) continue;
+    const attrs = lines[i].slice("#EXT-X-STREAM-INF".length);
+    let uri = null;
+    for (let j = i + 1; j < lines.length; j++) {
+      const t = lines[j].trim();
+      if (!t || t.charCodeAt(0) === 35) continue;
+      uri = t;
+      break;
+    }
+    if (!uri) continue;
+    const res = /RESOLUTION=(\d+)x(\d+)/i.exec(attrs);
+    const bw = /BANDWIDTH=(\d+)/i.exec(attrs);
+    let abs = uri;
+    try {
+      abs = new URL(uri, baseUrl).toString();
+    } catch (e) {
+    }
+    if (!/^https:\/\//.test(abs)) continue;
+    out.push({
+      uri: abs,
+      width: res ? Number(res[1]) : 0,
+      height: res ? Number(res[2]) : 0,
+      bandwidth: bw ? Number(bw[1]) : 0
+    });
+  }
+  return out;
+}
+function qualityLabel(v) {
+  return v.height > 0 ? v.height + "p" : null;
+}
+function rank(v) {
+  if (v.height === 1080) return 0;
+  if (v.height === 720) return 1;
+  if (v.height >= 1440) return 100;
+  return 50;
+}
+function orderVariants(list, mainUrl) {
+  const seenUrl = /* @__PURE__ */ new Set([mainUrl]);
+  const seenQ = /* @__PURE__ */ new Set();
+  const out = [];
+  for (const v of list) {
+    const label = qualityLabel(v);
+    if (!label || !v.uri) continue;
+    if (seenUrl.has(v.uri) || seenQ.has(label)) continue;
+    seenUrl.add(v.uri);
+    seenQ.add(label);
+    out.push({ label, url: v.uri, height: v.height, bandwidth: v.bandwidth });
+  }
+  out.sort((a, b) => rank(a) - rank(b) || b.height - a.height || b.bandwidth - a.bandwidth);
+  return out.slice(0, MAX_ALTERNATIVES);
+}
+async function qualityAlternatives(masterUrl, headers) {
+  await null;
+  if (!canReadMaster()) return [];
+  if (typeof masterUrl !== "string" || !/^https:\/\//.test(masterUrl)) return [];
+  let text2;
+  try {
+    const r = await kino.fetch(masterUrl, {
+      method: "GET",
+      headers: { ...headers || {}, "User-Agent": UA, Referer: STREAM_REFERER },
+      timeoutMs: 15e3,
+      maxBytes: 2e5
+    });
+    if (!r.ok) return [];
+    text2 = await r.text();
+  } catch (e) {
+    return [];
+  }
+  const list = variantsOf(text2, masterUrl);
+  return orderVariants(list, masterUrl).map((v) => ({
+    label: v.label,
+    url: v.url,
+    mime: "application/x-mpegURL",
+    headers: { ...headers || {}, Referer: STREAM_REFERER, "User-Agent": UA }
+  }));
 }
 
 // src/player.js
@@ -579,7 +669,10 @@ async function resolve(ref) {
   if (typeof ref !== "string" || !ref) throw kino.error("not_found", "ref vacío");
   const playerUrl = await playerUrlOf(ref);
   const playerHtml = await get(playerUrl, { referer: PLAYER_REFERER });
-  return streamOf(playerHtml);
+  const stream = streamOf(playerHtml);
+  const alternatives = await qualityAlternatives(stream.url, stream.headers);
+  if (alternatives.length) stream.alternatives = alternatives;
+  return stream;
 }
 
 // src/social.js
@@ -744,7 +837,7 @@ function card(item, key) {
     key,
     item,
     size: "medium",
-    onTap: { event: "openTitle", arg: item.ref }
+    onTap: { event: "openTitle", arg: item.ref || item.id }
   };
 }
 function safeItems(items) {
@@ -932,7 +1025,7 @@ function detailView(state, route) {
       title: clip(title, MAX_TITLE),
       titleEn: clip(title, MAX_TITLE),
       leading: iconButton("arrow_back", "Atrás", "Back", { event: "backList" }),
-      actions: d ? [iconButton("share", "Compartir", "Share", { event: "openShare", arg: d.slug })] : []
+      actions: d && isSlug(d.slug) ? [iconButton("share", "Compartir", "Share", { event: "openShare", arg: d.slug })] : []
     }),
     { type: "SingleChildScrollView", children: [{ type: "Column", padding: 16, gap: 12, children: kids }] }
   );

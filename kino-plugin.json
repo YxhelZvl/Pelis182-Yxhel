@@ -1,0 +1,52 @@
+{
+  "id": "pelis182",
+  "name": "Pelis182",
+  "version": "1.0.0",
+  "apiVersion": 20,
+  "entry": "plugin.js",
+  "icon": "icon.png",
+  "description": "Películas y series de Pelis182: buscador, categorías, episodios, descargas y tu propia pantalla con compartir en Kino Social.",
+  "author": "YxhelZvl",
+  "homepage": "https://github.com/YxhelZvl/pelis182-plugin",
+  "hosts": [
+    "pelis182.net",
+    "paulinito.com"
+  ],
+  "streamHosts": "any",
+  "capabilities": [
+    "search",
+    "home",
+    "browse",
+    "episodes",
+    "resolve",
+    "download",
+    "screen"
+  ],
+  "categories": [
+    "movies",
+    "series"
+  ],
+  "color": "#2F6FED",
+  "recommends": [
+    "kinotvapp/kino-social"
+  ],
+  "consumes": {
+    "social": {
+      "repo": "kinotvapp/kino-social",
+      "door": "wall",
+      "calls": [
+        "share"
+      ]
+    }
+  },
+  "screen": {
+    "label": "Pelis182",
+    "labelEn": "Pelis182",
+    "icon": "movie",
+    "menuOpens": "screen",
+    "opensFrom": [
+      "menu",
+      "settings"
+    ]
+  }
+}

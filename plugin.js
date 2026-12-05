@@ -82,6 +82,9 @@ function isEnglish() {
   if (typeof kino === "undefined") return false;
   return String(kino.lang || "es").toLowerCase().startsWith("en");
 }
+function stripSeason(slug) {
+  return String(slug == null ? "" : slug).replace(/-temporada-\d+$/i, "");
+}
 
 // src/http.js
 var UA = "Kino/0.9.95 (plugin pelis182)";
@@ -390,9 +393,10 @@ function playerConfigOf(html) {
 
 // src/catalog.js
 function toItem(c) {
+  const slug = c.kind === "series" ? stripSeason(c.slug) : c.slug;
   const item = {
-    id: c.slug,
-    ref: c.slug,
+    id: slug,
+    ref: slug,
     title: clip(c.title || "Sin título", 200),
     kind: c.kind === "series" ? "series" : "movie"
   };
@@ -405,7 +409,14 @@ function toItem(c) {
 async function loadList(url) {
   const target = siteUrl(url) || HOME;
   const html = await get(target);
-  const items = cardsOf(html).map(toItem);
+  const seen = /* @__PURE__ */ new Set();
+  const items = [];
+  for (const c of cardsOf(html)) {
+    const item = toItem(c);
+    if (seen.has(item.ref)) continue;
+    seen.add(item.ref);
+    items.push(item);
+  }
   const page = { items };
   const next = nextPageOf(html);
   if (next) page.next = next;
@@ -432,7 +443,7 @@ function toRow(row, i, withOpen = false) {
     title: clip(row.title || "Sin título", 200),
     items: row.items.slice(0, 16).map((c) => {
       const item = toItem(c);
-      if (withOpen) item.open = { screen: { args: { open: c.slug } } };
+      if (withOpen) item.open = { screen: { args: { open: item.ref } } };
       return item;
     })
   };
@@ -606,33 +617,62 @@ async function episodes(ref) {
   await null;
   if (!isSlug(ref)) throw kino.error("not_found", "ref de serie inválido");
   const html = await get(watchUrl(ref));
-  const buttons = episodeButtonsOf(html);
-  if (buttons.length === 0) throw kino.error("not_found", "esta serie no tiene episodios");
-  const d = detailOf(html, ref);
-  const episodes2 = [];
+  const pages = seasonPagesOf(html, stripSeason(ref));
+  const others = pages.filter((slug) => slug !== ref);
+  const settled = await Promise.allSettled(others.map(async (slug) => ({ slug, html: await get(watchUrl(slug)) })));
+  const extra = settled.filter((r) => r.status === "fulfilled" && r.value).map((r) => r.value);
+  const all = [{ slug: ref, html }, ...extra];
+  const own = detailOf(html, ref);
+  const out = [];
   const seen = /* @__PURE__ */ new Set();
-  for (const b of buttons) {
-    if (b.pending || !b.iframe) continue;
-    const m = LABEL_RE.exec(b.label);
-    const season = m ? Number(m[1]) : 1;
-    const number = m ? Number(m[2]) : episodes2.length + 1;
-    const key = season + "x" + number;
-    if (seen.has(key)) continue;
-    seen.add(key);
-    const ep = { season, number, ref: ref + "#" + b.index, title: clip(b.label, 120) };
-    if (d.backdrop || d.poster) ep.still = d.backdrop || d.poster;
-    episodes2.push(ep);
+  for (const page of all) {
+    const d = page.slug === ref ? own : detailOf(page.html, page.slug);
+    const buttons = episodeButtonsOf(page.html);
+    for (const b of buttons) {
+      if (b.pending || !b.iframe) continue;
+      const m = LABEL_RE.exec(b.label);
+      const season = m ? Number(m[1]) : 1;
+      const number = m ? Number(m[2]) : out.length + 1;
+      const key = season + "x" + number;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      const ep = {
+        season,
+        number,
+        ref: page.slug + "#" + b.index,
+        title: clip(b.label, 120)
+      };
+      const still = d.backdrop || d.poster || own.backdrop || own.poster;
+      if (still) ep.still = still;
+      out.push(ep);
+    }
   }
-  if (episodes2.length === 0) throw kino.error("not_found", "esta serie no tiene episodios");
+  out.sort((a, b) => a.season - b.season || a.number - b.number);
+  if (out.length > 500) out.length = 500;
+  if (out.length === 0) throw kino.error("not_found", "esta serie no tiene episodios");
   const series = {};
-  if (d.title) series.title = d.title;
-  if (d.overview) series.overview = d.overview;
-  if (d.poster) series.poster = d.poster;
-  if (d.backdrop) series.backdrop = d.backdrop;
-  if (d.genres.length) series.genres = d.genres;
-  if (d.year) series.year = d.year;
-  if (d.rating != null) series.rating = d.rating;
-  return { series, episodes: episodes2 };
+  if (own.title) series.title = own.title;
+  if (own.overview) series.overview = own.overview;
+  if (own.poster) series.poster = own.poster;
+  if (own.backdrop) series.backdrop = own.backdrop;
+  if (own.genres.length) series.genres = own.genres;
+  if (own.year) series.year = own.year;
+  if (own.rating != null) series.rating = own.rating;
+  return { series, episodes: out };
+}
+function seasonPagesOf(html, mySlug) {
+  const m = /^(.*)-temporada-(\d+)$/i.exec(mySlug);
+  const base = m ? m[1] : mySlug;
+  const out = /* @__PURE__ */ new Set([mySlug]);
+  const re = /https:\/\/pelis182\.net\/([^/"#?\s]+)\//g;
+  let hit;
+  while ((hit = re.exec(html)) !== null) {
+    const slug = hit[1];
+    if (!/-temporada-\d+$/i.test(slug)) continue;
+    if (!slug.toLowerCase().startsWith((base + "-temporada-").toLowerCase())) continue;
+    if (isSlug(slug)) out.add(slug);
+  }
+  return [...out].sort();
 }
 function streamOf(playerHtml) {
   const { sources, tracks } = playerConfigOf(playerHtml);
@@ -861,41 +901,181 @@ function searchField() {
     onTrailingTap: SEARCH_ACTION
   };
 }
-function genreChips(state, genres) {
-  const list = (genres && genres.length ? genres : FALLBACK_GENRES).slice(0, 200);
+var GENRE_ICON = {
+  accion: "bolt",
+  animacion: "mood",
+  anime: "star",
+  aventura: "play",
+  "ciencia-ficcion": "magic",
+  comedia: "mood",
+  disney: "heart",
+  drama: "movie",
+  fantasia: "magic",
+  horror: "warning",
+  "misterio-2": "visibility",
+  romance: "heart",
+  thriller: "bolt"
+};
+var HERO_MAX = 8;
+function railIcon(title) {
+  if (/tendenc/i.test(title)) return "bolt";
+  if (/serie/i.test(title)) return "tv";
+  if (/pel[ií]cula/i.test(title)) return "movie";
+  return "star";
+}
+function genrePills(state, genres) {
+  const list = (genres && genres.length ? genres : FALLBACK_GENRES).slice(0, 40);
   const current = typeof state.genre === "string" && state.genre ? state.genre : "all";
-  const options = [{ value: "all", label: "Todo", labelEn: "All" }].concat(list.map((g) => ({ value: g.slug, label: g.label, labelEn: g.label })));
-  return {
-    type: "Chips",
-    key: "genre",
-    labelText: "Categoría",
-    labelTextEn: "Category",
-    value: options.some((o) => o.value === current) ? current : "all",
-    options,
-    onChanged: { ui: [{ show: "loading" }, { hide: "list" }], event: "genre" }
+  const pill = (slug, label, icon) => {
+    const on = current === slug;
+    const node = {
+      type: on ? "ElevatedButton" : "Button",
+      key: "genre-" + slug,
+      labelText: label,
+      labelTextEn: label,
+      borderRadius: "full",
+      onPressed: { ui: [{ show: "loading" }, { hide: "list" }], event: "genre", arg: slug }
+    };
+    if (!on) node.variant = "secondary";
+    if (icon) node.icon = icon;
+    return node;
   };
+  const pills = [];
+  const all = pill("all", "Todo", "home");
+  all.labelTextEn = "All";
+  pills.push(all);
+  list.forEach((g) => {
+    if (g && isSlug(g.slug) && typeof g.label === "string" && g.label) pills.push(pill(g.slug, g.label, GENRE_ICON[g.slug]));
+  });
+  return {
+    type: "Column",
+    key: "genres",
+    gap: 8,
+    children: [
+      {
+        type: "Row",
+        gap: 8,
+        crossAxisAlignment: "center",
+        children: [
+          { type: "Icon", name: "list", color: "primary" },
+          { type: "Text", text: "Categorías", textEn: "Categories", style: "h4", maxLines: 1, flex: 1 }
+        ]
+      },
+      {
+        type: "SingleChildScrollView",
+        key: "genres-strip",
+        direction: "horizontal",
+        children: [{ type: "Row", gap: 8, padding: { y: 4 }, children: pills }]
+      }
+    ]
+  };
+}
+function sectionHeading(row, i, title) {
+  return {
+    type: "Row",
+    gap: 8,
+    mainAxisAlignment: "spaceBetween",
+    crossAxisAlignment: "center",
+    children: [
+      { type: "Icon", name: railIcon(title), color: "primary" },
+      { type: "Text", text: title, textEn: title, style: "h4", maxLines: 1, flex: 1 },
+      ...row.ref ? [{ type: "TextButton", key: "more-" + i, labelText: "Ver más", labelTextEn: "See more", icon: "arrow_forward", onPressed: { event: "openList", arg: row.ref } }] : []
+    ]
+  };
+}
+function heroPage(it, i, tag, tagEn) {
+  const slug = it.ref || it.id;
+  const open = { event: "openTitle", arg: slug };
+  const meta = [];
+  const metaEn = [];
+  if (it.year) {
+    meta.push(String(it.year));
+    metaEn.push(String(it.year));
+  }
+  meta.push(it.kind === "series" ? "Serie" : "Película");
+  metaEn.push(it.kind === "series" ? "Series" : "Movie");
+  if (it.rating != null) {
+    meta.push("★ " + it.rating);
+    metaEn.push("★ " + it.rating);
+  }
+  const height = { compact: 200, expanded: 240 };
+  const layer = { top: 0, left: 0, right: 0, bottom: 0 };
+  const back = it.poster ? { type: "Image", url: it.poster, fill: true, height, fit: "cover", focus: "top", alt: "" } : { type: "Column", background: "surfaceVariant", positioned: layer, children: [{ type: "Spacer" }] };
+  const scrim = { type: "Column", background: "primaryContainer", opacity: 0.8, positioned: layer, children: [{ type: "Spacer" }] };
+  const row = [];
+  if (it.poster) {
+    row.push({
+      type: "Card",
+      key: "hero-art-" + i,
+      flush: true,
+      borderRadius: "medium",
+      elevation: 6,
+      children: [{ type: "Image", url: it.poster, width: { compact: 96, expanded: 120 }, aspect: "2:3", alt: clip(it.title, 80) }]
+    });
+  }
+  row.push({
+    type: "Column",
+    gap: 8,
+    flex: 1,
+    crossAxisAlignment: "start",
+    children: [
+      { type: "Badge", text: tag, textEn: tagEn, color: "primary" },
+      { type: "Text", text: clip(it.title, 80), textEn: clip(it.title, 80), style: "h3", maxLines: 2 },
+      { type: "Text", text: meta.join(" · "), textEn: metaEn.join(" · "), style: "caption", color: "muted", maxLines: 1 },
+      { type: "ElevatedButton", key: "hero-play-" + i, icon: "play", borderRadius: "full", labelText: "Ver ahora", labelTextEn: "Watch now", onPressed: open }
+    ]
+  });
+  return {
+    type: "Card",
+    key: "hero-" + i + "-" + slug,
+    flush: true,
+    borderRadius: "large",
+    margin: 4,
+    onTap: open,
+    children: [{
+      type: "Stack",
+      height,
+      children: [
+        back,
+        scrim,
+        { type: "Row", gap: 12, padding: 12, crossAxisAlignment: "center", positioned: layer, children: row }
+      ]
+    }]
+  };
+}
+function heroCarousel(row, i) {
+  const items = safeItems(row.items).slice(0, HERO_MAX);
+  if (!items.length) return null;
+  const trending = /tendenc/i.test(row.title || "");
+  const pages = items.map((it, j) => heroPage(
+    it,
+    j,
+    trending ? "Tendencia #" + (j + 1) : "Destacado",
+    trending ? "Trending #" + (j + 1) : "Featured"
+  ));
+  return [
+    sectionHeading(row, i, clip(row.title || "Tendencias", 200)),
+    {
+      type: "PageView",
+      key: "carousel",
+      viewportFraction: { compact: 0.92, medium: 0.6, expanded: 0.45 },
+      padEnds: false,
+      autoPlayMs: 6e3,
+      children: pages
+    }
+  ];
 }
 function rail(row, i) {
   const title = clip(row.title || "", 200);
   const items = safeItems(row.items).slice(0, 16);
   if (!items.length) return null;
   const children = items.map((it, j) => card(it, "c" + i + "-" + j + "-" + it.ref));
-  const heading = {
-    type: "Row",
-    gap: 8,
-    mainAxisAlignment: "spaceBetween",
-    crossAxisAlignment: "center",
-    children: [
-      { type: "Text", text: title, textEn: title, style: "h4", maxLines: 1, flex: 1 },
-      ...row.ref ? [{ type: "TextButton", key: "more-" + i, labelText: "Ver más", labelTextEn: "See more", onPressed: { event: "openList", arg: row.ref } }] : []
-    ]
-  };
   return {
     type: "Column",
     key: "rail-" + i,
     gap: 8,
     children: [
-      heading,
+      sectionHeading(row, i, title),
       { type: "SingleChildScrollView", direction: "horizontal", children: [{ type: "Row", gap: 8, children }] }
     ]
   };
@@ -904,25 +1084,33 @@ function mainView(state) {
   const front = state.front && typeof state.front === "object" ? state.front : null;
   const rows = front && Array.isArray(front.rows) ? front.rows : [];
   const genres = front && Array.isArray(front.genres) ? front.genres : [];
-  const list = [];
-  if (state.error) list.push(errorBlock(state.error, state.errorEn));
-  else if (!front) list.push(...[0, 1, 2].map((i) => skeletonBlock("sk", i)));
-  else if (rows.length === 0) list.push(emptyBlock("Nada por aquí", "Nothing here", "No hay películas ni series que mostrar.", "There is nothing to show.", "movie"));
-  else rows.forEach((row, i) => {
-    const r = rail(row, i);
-    if (r) list.push(r);
-  });
+  const head = [];
+  const tail = [];
+  if (state.error) tail.push(errorBlock(state.error, state.errorEn));
+  else if (!front) tail.push(...[0, 1, 2].map((i) => skeletonBlock("sk", i)));
+  else if (rows.length === 0) tail.push(emptyBlock("Nada por aquí", "Nothing here", "No hay películas ni series que mostrar.", "There is nothing to show.", "movie"));
+  else {
+    const heroAt = rows.findIndex((r) => r && /tendenc/i.test(r.title || "") && safeItems(r.items).length > 0);
+    if (heroAt >= 0) {
+      const hero = heroCarousel(rows[heroAt], heroAt);
+      if (hero) head.push(...hero);
+    }
+    rows.forEach((row, i) => {
+      if (i === heroAt) return;
+      const r = rail(row, i);
+      if (r) tail.push(r);
+    });
+  }
   const body = {
     type: "SingleChildScrollView",
     children: [{
       type: "Column",
       padding: 16,
-      gap: 12,
+      gap: 16,
       children: [
         searchField(),
-        genreChips(state, genres),
         loadingBlock("loading"),
-        { type: "Column", key: "list", gap: 16, children: list }
+        { type: "Column", key: "list", gap: 16, children: [...head, genrePills(state, genres), ...tail] }
       ]
     }]
   };
@@ -972,24 +1160,37 @@ function detailView(state, route) {
   const d = state.detail && typeof state.detail === "object" ? state.detail : null;
   const title = d && d.title || (isSlug(slug) ? slug : "Cargando…");
   const art = d ? d.backdrop || d.poster : null;
-  const meta = [];
-  if (d && d.year) meta.push(d.year);
-  if (d && d.kind === "series") meta.push("Serie");
-  if (d && d.kind !== "series") meta.push("Película");
-  if (d && Array.isArray(d.genres)) meta.push(...d.genres.slice(0, 4));
-  if (d && d.rating != null) meta.push("★ " + d.rating);
-  if (d && d.runtimeMinutes) meta.push(d.runtimeMinutes + " min");
+  const chips = [];
+  if (d && d.year) chips.push({ type: "Badge", text: String(d.year) });
+  if (d) chips.push({ type: "Badge", text: d.kind === "series" ? "Serie" : "Película", textEn: d.kind === "series" ? "Series" : "Movie", color: "primary" });
+  if (d && d.rating != null) chips.push({ type: "Badge", text: "★ " + d.rating, color: "warning" });
+  if (d && d.runtimeMinutes) chips.push({ type: "Badge", text: d.runtimeMinutes + " min" });
+  if (d && Array.isArray(d.genres)) d.genres.slice(0, 4).forEach((g) => {
+    if (typeof g === "string" && g) chips.push({ type: "Badge", text: clip(g, 40) });
+  });
   const kids = [];
   if (art) kids.push({
-    type: "Image",
-    url: art,
-    aspect: d.backdrop ? "16:9" : "2:3",
-    alt: title,
-    fallback: { type: "Skeleton", shape: "card", width: 160, height: 200 }
+    type: "Card",
+    key: "art",
+    flush: true,
+    borderRadius: "large",
+    elevation: 4,
+    children: [{
+      type: "Image",
+      url: art,
+      aspect: d.backdrop ? "16:9" : "2:3",
+      alt: title,
+      fallback: { type: "Skeleton", shape: "card", width: 160, height: 200 }
+    }]
   });
-  kids.push({ type: "Text", text: title, textEn: title, style: "h3", maxLines: 3 });
-  if (meta.length) kids.push({ type: "Text", text: meta.join(" · "), textEn: meta.join(" · "), style: "caption", color: "muted", maxLines: 2 });
-  if (d && d.overview) kids.push({ type: "Text", text: d.overview, textEn: d.overview, style: "p", canRequestFocus: true });
+  kids.push({ type: "Text", text: title, textEn: title, style: "h2", maxLines: 3 });
+  if (chips.length) kids.push({ type: "Row", gap: 8, wrap: true, children: chips.slice(0, 8) });
+  if (d && d.overview) kids.push({
+    type: "Card",
+    variant: "filled",
+    borderRadius: "large",
+    children: [{ type: "Text", text: d.overview, textEn: d.overview, style: "p", canRequestFocus: true }]
+  });
   if (d && isSlug(d.slug)) {
     const kind = d.kind === "series" ? "series" : "movie";
     kids.push({
@@ -1003,6 +1204,7 @@ function detailView(state, route) {
           labelText: "Reproducir",
           labelTextEn: "Play",
           icon: "play",
+          borderRadius: "full",
           onPressed: { go: { play: { ref: d.slug, kind, id: d.slug, title: clip(title, 200) } } }
         },
         {
@@ -1012,6 +1214,7 @@ function detailView(state, route) {
           labelText: "Compartir",
           labelTextEn: "Share",
           icon: "share",
+          borderRadius: "full",
           onPressed: { event: "openShare", arg: d.slug }
         }
       ]
@@ -1027,7 +1230,7 @@ function detailView(state, route) {
       leading: iconButton("arrow_back", "Atrás", "Back", { event: "backList" }),
       actions: d && isSlug(d.slug) ? [iconButton("share", "Compartir", "Share", { event: "openShare", arg: d.slug })] : []
     }),
-    { type: "SingleChildScrollView", children: [{ type: "Column", padding: 16, gap: 12, children: kids }] }
+    { type: "SingleChildScrollView", children: [{ type: "Column", padding: 16, gap: 16, children: kids }] }
   );
 }
 async function screen(ctx) {

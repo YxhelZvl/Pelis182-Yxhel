@@ -1,7 +1,7 @@
 {
   "id": "pelis182",
   "name": "Pelis182",
-  "version": "1.0.1",
+  "version": "1.0.2",
   "apiVersion": 20,
   "entry": "plugin.js",
   "icon": "icon.png",
@@ -49,5 +49,12 @@
       "settings"
     ]
   },
-  "fetchHosts": "any"
+  "fetchHosts": "any",
+  "theme": {
+    "accent": "#2563EB",
+    "onAccent": "#FFFFFF",
+    "background": "#0A1020",
+    "surface": "#13224A",
+    "highlight": "#93C5FD"
+  }
 }

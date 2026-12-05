@@ -1003,7 +1003,7 @@ function detailView(state, route) {
           labelText: "Reproducir",
           labelTextEn: "Play",
           icon: "play",
-          onPressed: { go: { play: { ref: d.slug, kind, title } } }
+          onPressed: { go: { play: { ref: d.slug, kind, id: d.slug, title: clip(title, 200) } } }
         },
         {
           type: "Button",

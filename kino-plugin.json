@@ -1,7 +1,7 @@
 {
   "id": "pelis182",
   "name": "Pelis182",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "apiVersion": 20,
   "entry": "plugin.js",
   "icon": "icon.png",

@@ -82,6 +82,7 @@ function isEnglish() {
   if (typeof kino === "undefined") return false;
   return String(kino.lang || "es").toLowerCase().startsWith("en");
 }
+function isSeriesSlug(slug) { return /-temporada-\d+$/i.test(String(slug == null ? "" : slug)); }
 function stripSeason(slug) {
   return String(slug == null ? "" : slug).replace(/-temporada-\d+$/i, "");
 }
@@ -141,7 +142,7 @@ function cardOf(part) {
   const badge = badgeM ? text(badgeM[1]) : "";
   const metaM = /<div\b[^>]*\bclass="[^"]*\bp182-card__meta\b[^"]*"[^>]*>([\s\S]*?)<\/div>/i.exec(part);
   const meta = metaM ? [...metaM[1].matchAll(/<span\b[^>]*>([\s\S]*?)<\/span>/gi)].map((m) => text(m[1])) : [];
-  const kind = /\bserie/i.test(badge) ? "series" : "movie";
+  const kind = /\bserie/i.test(badge) || /-temporada-\d+$/i.test(slug) ? "series" : "movie";
   const year = /^\d{4}$/.test(meta[0] || "") ? meta[0] : null;
   const rating = meta[1] && /^\d+(?:[.,]\d+)?$/.test(meta[1]) ? parseFloat(meta[1].replace(",", ".")) : null;
   return { slug, title, poster, kind, year, rating, badge };
@@ -314,7 +315,7 @@ function detailOf(html, slug) {
     }
   }
   out.isSeries = /\bdata-episode-label\s*=\s*"/.test(page);
-  out.kind = out.isSeries ? "series" : "movie";
+  out.kind = out.isSeries || /-temporada-\d+$/i.test(slug) ? "series" : "movie";
   out.iframe = iframeOf(page);
   if (!out.poster) {
     const og = /<meta\s[^>]*property="og:image"[^>]*content="([^"]+)"/i.exec(page);
@@ -393,12 +394,12 @@ function playerConfigOf(html) {
 
 // src/catalog.js
 function toItem(c) {
-  const slug = c.kind === "series" ? stripSeason(c.slug) : c.slug;
+  const slug = c.slug;
   const item = {
     id: slug,
     ref: slug,
     title: clip(c.title || "Sin título", 200),
-    kind: c.kind === "series" ? "series" : "movie"
+    kind: c.kind === "series" || isSeriesSlug(slug) ? "series" : "movie"
   };
   if (c.poster) item.poster = c.poster;
   if (c.year) item.year = String(c.year);
@@ -617,7 +618,7 @@ async function episodes(ref) {
   await null;
   if (!isSlug(ref)) throw kino.error("not_found", "ref de serie inválido");
   const html = await get(watchUrl(ref));
-  const pages = seasonPagesOf(html, stripSeason(ref));
+  const pages = seasonPagesOf(html, ref);
   const others = pages.filter((slug) => slug !== ref);
   const settled = await Promise.allSettled(others.map(async (slug) => ({ slug, html: await get(watchUrl(slug)) })));
   const extra = settled.filter((r) => r.status === "fulfilled" && r.value).map((r) => r.value);
